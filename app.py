@@ -107,6 +107,7 @@ KANAL_MUZYCZNY = int(os.getenv('KANAL_MUZYCZNY', 0)) or None
 KANAL_EVENTY = int(os.getenv('KANAL_EVENTY', 0)) or None
 KANAL_ANKIETY = int(os.getenv('KANAL_ANKIETY', 0)) or None
 KANAL_PROPONUJ = int(os.getenv('KANAL_PROPONUJ', 0)) or None
+PROPONUJ_ROLE_IDS = [int(x.strip()) for x in os.getenv('PROPONUJ_ROLE_ID', '').replace(' ', '').split(',') if x.strip().isdigit()]
 KANAL_POWITAN = int(os.getenv('KANAL_POWITAN', 0)) or None
 KANAL_BOOST = int(os.getenv('KANAL_BOOST', 0)) or None
 CHANNEL_WYNIKOW_ID = int(os.getenv('CHANNEL_WYNIKOW_ID', 0)) or None
@@ -4579,8 +4580,10 @@ class SuggestionPanel(discord.ui.View):
         await self._vote(interaction, "down")
 
     async def _decide(self, interaction: discord.Interaction, status: str):
-        if not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.administrator:
-            await interaction.response.send_message("Tylko administrator może to kliknąć.", ephemeral=True)
+        member = interaction.user if isinstance(interaction.user, discord.Member) else None
+        ma_role = bool(member and any(r.id in PROPONUJ_ROLE_IDS for r in member.roles))
+        if not member or not (member.guild_permissions.administrator or ma_role):
+            await interaction.response.send_message("Tylko ranga z PROPONUJ_ROLE_ID albo administrator.", ephemeral=True)
             return
         sid = _suggestion_sid_from_message(interaction.message)
         if sid is None:
