@@ -4559,26 +4559,6 @@ class SuggestionPanel(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    async def _vote(self, interaction: discord.Interaction, vote_type: str):
-        sid = _suggestion_sid_from_message(interaction.message)
-        if sid is None:
-            await interaction.response.send_message("Nie rozpoznano propozycji.", ephemeral=True)
-            return
-        ok, msg = db.vote_suggestion(sid, interaction.user.id, vote_type)
-        if not ok:
-            await interaction.response.send_message(msg, ephemeral=True)
-            return
-        await interaction.response.edit_message(embed=build_suggestion_embed(sid), view=self)
-        await interaction.followup.send("Głos oddany.", ephemeral=True)
-
-    @discord.ui.button(label="Tak", style=discord.ButtonStyle.success, emoji="✅", custom_id="zenith_sug_tak")
-    async def tak(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._vote(interaction, "up")
-
-    @discord.ui.button(label="Nie", style=discord.ButtonStyle.danger, emoji="❌", custom_id="zenith_sug_nie")
-    async def nie(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._vote(interaction, "down")
-
     async def _decide(self, interaction: discord.Interaction, status: str):
         member = interaction.user if isinstance(interaction.user, discord.Member) else None
         ma_role = bool(member and any(r.id in PROPONUJ_ROLE_IDS for r in member.roles))
@@ -4590,20 +4570,26 @@ class SuggestionPanel(discord.ui.View):
             await interaction.response.send_message("Nie rozpoznano propozycji.", ephemeral=True)
             return
         db.update_suggestion_status(sid, status)
+        up, down = await _count_suggestion_reactions(interaction.message)
+        sug = db.data['suggestions'].get(str(sid))
+        if sug is not None:
+            sug['upvotes'] = up
+            sug['downvotes'] = down
+            db.save()
         await interaction.response.edit_message(embed=build_suggestion_embed(sid), view=self)
         word = "Zaakceptowano." if status == "accepted" else "Odrzucono."
         await interaction.followup.send(word, ephemeral=True)
 
-    @discord.ui.button(label="Akceptuj", style=discord.ButtonStyle.success, custom_id="zenith_sug_ok", row=1)
+    @discord.ui.button(label="Akceptuj", style=discord.ButtonStyle.success, custom_id="zenith_sug_ok")
     async def akceptuj(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._decide(interaction, "accepted")
 
-    @discord.ui.button(label="Odrzuć", style=discord.ButtonStyle.danger, custom_id="zenith_sug_no", row=1)
+    @discord.ui.button(label="Odrzuć", style=discord.ButtonStyle.danger, custom_id="zenith_sug_no")
     async def odrzuc(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._decide(interaction, "rejected")
 
 
-@bot.tree.command(name="proponuj", description="Zaproponuj coś (treść, pod spodem Tak / Nie)")
+@bot.tree.command(name="proponuj", description="Wysyła propozycję na kanał propozycji")
 async def proponuj(interaction: discord.Interaction, propozycja: str):
     if len(propozycja) > 1000:
         await interaction.response.send_message("Propozycja za długa (max 1000 znaków).", ephemeral=True)
@@ -4613,12 +4599,48 @@ async def proponuj(interaction: discord.Interaction, propozycja: str):
     await interaction.response.send_message(f"Propozycja wysłana na {channel.mention}.", ephemeral=True)
 
 
+async def _count_suggestion_reactions(message: discord.Message):
+    up = down = 0
+    bot_id = bot.user.id if bot.user else None
+    for reaction in message.reactions:
+        emoji = str(reaction.emoji)
+        if emoji not in ("✅", "❌"):
+            continue
+        count = 0
+        async for user in reaction.users():
+            if user.bot or (bot_id and user.id == bot_id):
+                continue
+            count += 1
+        if emoji == "✅":
+            up = count
+        else:
+            down = count
+    return up, down
+
+
+async def _sync_suggestion_reactions(message: discord.Message):
+    sid = _suggestion_sid_from_message(message)
+    if sid is None:
+        return None
+    sug = db.data['suggestions'].get(str(sid))
+    if not sug:
+        return None
+    up, down = await _count_suggestion_reactions(message)
+    sug['upvotes'] = up
+    sug['downvotes'] = down
+    db.save()
+    try:
+        await message.edit(embed=build_suggestion_embed(sid), view=SuggestionPanel())
+    except Exception:
+        pass
+    return sid
+
+
 @bot.event
 async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
     if not bot.user or payload.user_id == bot.user.id:
         return
-    emoji = str(payload.emoji)
-    if emoji not in ("✅", "❌"):
+    if str(payload.emoji) not in ("✅", "❌"):
         return
     channel = bot.get_channel(payload.channel_id)
     if channel is None:
@@ -4627,16 +4649,27 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
         message = await channel.fetch_message(payload.message_id)
     except Exception:
         return
-    sid = _suggestion_sid_from_message(message)
-    if sid is None:
+    if _suggestion_sid_from_message(message) is None:
         return
-    ok, _msg = db.vote_suggestion(sid, payload.user_id, "up" if emoji == "✅" else "down")
-    if not ok:
+    await _sync_suggestion_reactions(message)
+
+
+@bot.event
+async def on_raw_reaction_remove(payload: discord.RawReactionActionEvent):
+    if not bot.user or payload.user_id == bot.user.id:
+        return
+    if str(payload.emoji) not in ("✅", "❌"):
+        return
+    channel = bot.get_channel(payload.channel_id)
+    if channel is None:
         return
     try:
-        await message.edit(embed=build_suggestion_embed(sid), view=SuggestionPanel())
+        message = await channel.fetch_message(payload.message_id)
     except Exception:
-        pass
+        return
+    if _suggestion_sid_from_message(message) is None:
+        return
+    await _sync_suggestion_reactions(message)
 
 
 # ---------------- PYTANIA TAK / NIE ----------------
