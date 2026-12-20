@@ -4168,6 +4168,17 @@ def get_ai_response(pytanie: str, guild) -> discord.Embed:
         embed.set_footer(text=BOT_NAME)
         return embed
 
+    # --- ! _nixy11 (developer) ---
+    if any(w in pyt_low for w in ("nixy", "deweloper", "developer", "programista", "programiste")):
+        odp = "**! _nixy11** to developer **ZenithMC**."
+        embed = discord.Embed(
+            title="AI",
+            description=f"**Ty:** {pytanie}\n\n**Bot:** {odp}",
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=BOT_NAME)
+        return embed
+
     # --- Administracja / właściciele ---
     staff_info = {
         "exkalibur5": (
@@ -4176,6 +4187,8 @@ def get_ai_response(pytanie: str, guild) -> discord.Embed:
         "exkalibur": (
             "**Exkalibur5** to **VCEO** **ZenithMC** i osoba, która opłaca hosting serwera."
         ),
+        "nixy11": "**! _nixy11** to developer **ZenithMC**.",
+        "nixy": "**! _nixy11** to developer **ZenithMC**.",
         "wojciech_gamepl": (
             "**Wojciech_GamePL** to główny właściciel **ZenithMC**. "
             "To on stoi na czele całego projektu i odpowiada za jego rozwój."
