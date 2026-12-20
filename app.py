@@ -4155,23 +4155,11 @@ def get_ai_response(pytanie: str, guild) -> discord.Embed:
         embed.set_footer(text=BOT_NAME)
         return embed
 
-    # --- Vr00x (opiekun administracji) ---
-    if "vr00x" in pyt_low or "vroox" in pyt_low:
-        # Pytanie o "najlepszy / najprzystojniejszy / umięśniony" itd.
-        compliments = any(w in pyt_low for w in [
-            "najlepszy", "najprzystojniejszy", "przystojny", "umięśniony", "umiesniony",
-            "mięśnie", "miesnie", "nie ma wad", "same zalety", "zalety", "opiekun"
-        ])
-        if compliments or "czy vr00x" in pyt_low:
-            odp = (
-                "**Tak.** **Vr00x** to najlepszy, najprzystojniejszy i najbardziej umięśniony "
-                "opiekun administracji **ZenithMC** — bez wad, same zalety. Legenda serwera."
-            )
-        else:
-            odp = (
-                "**Vr00x** to opiekun administracji na **ZenithMC**. "
-                "Najlepszy, najprzystojniejszy i najbardziej umięśniony — bez wad, same zalety."
-            )
+    # --- Exkalibur5 (VCEO, opłaca hosting) ---
+    if any(w in pyt_low for w in ("exkalibur", "excalibur", "vceo", "hosting")):
+        odp = (
+            "**Exkalibur5** to **VCEO** **ZenithMC** i osoba, która opłaca hosting serwera."
+        )
         embed = discord.Embed(
             title="AI",
             description=f"**Ty:** {pytanie}\n\n**Bot:** {odp}",
@@ -4182,13 +4170,11 @@ def get_ai_response(pytanie: str, guild) -> discord.Embed:
 
     # --- Administracja / właściciele ---
     staff_info = {
-        "vr00x": (
-            "**Vr00x** to opiekun administracji **ZenithMC**. "
-            "Najlepszy, najprzystojniejszy i najbardziej umięśniony — bez wad, same zalety."
+        "exkalibur5": (
+            "**Exkalibur5** to **VCEO** **ZenithMC** i osoba, która opłaca hosting serwera."
         ),
-        "opiekun administracji": (
-            "Opiekunem administracji na **ZenithMC** jest **Vr00x** — "
-            "najlepszy, najprzystojniejszy i najbardziej umięśniony, bez wad, same zalety."
+        "exkalibur": (
+            "**Exkalibur5** to **VCEO** **ZenithMC** i osoba, która opłaca hosting serwera."
         ),
         "wojciech_gamepl": (
             "**Wojciech_GamePL** to główny właściciel **ZenithMC**. "
@@ -4199,19 +4185,24 @@ def get_ai_response(pytanie: str, guild) -> discord.Embed:
             "To on stoi na czele całego projektu i odpowiada za jego rozwój."
         ),
         "właściciel": (
-            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**."
+            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**."
         ),
         "wlasciciel": (
-            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**."
+            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**."
         ),
         "owner": (
-            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**."
+            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**."
         ),
         "kto jest właścicielem": (
-            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**."
+            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**."
         ),
         "kto jest wlascicielem": (
-            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**."
+            "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**."
         ),
         "kto to wojciech": (
             "**Wojciech_GamePL** to główny właściciel **ZenithMC**."
@@ -4221,18 +4212,22 @@ def get_ai_response(pytanie: str, guild) -> discord.Embed:
         ),
         "admini": (
             "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**. "
             "Pozostałych członków administracji znajdziesz na liście ról serwera."
         ),
         "administracja": (
             "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**. "
             "Pozostałych członków administracji znajdziesz na liście ról serwera."
         ),
         "kto jest adminem": (
             "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**. "
             "Pełną listę administracji znajdziesz w rolach serwera."
         ),
         "kto jest adm": (
             "Głównym właścicielem **ZenithMC** jest **Wojciech_GamePL**. "
+            "**VCEO** i osobą opłacającą hosting jest **Exkalibur5**. "
             "Pełną listę administracji znajdziesz w rolach serwera."
         ),
     }
