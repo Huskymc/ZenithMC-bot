@@ -1617,6 +1617,8 @@ async def on_ready():
             else:
                 logger.warning(f"⚠️ Nie znaleziono kanału logów (ID: {KANAL_EVENTY}) na serwerze {guild.name}")
 
+    await start_panel_api()
+
 # ---------- LOGI: CZŁONKOWIE ----------
 
 def _avatar_url(user, size: int = 512) -> str:
@@ -3705,6 +3707,9 @@ async def usun(interaction: discord.Interaction, numer: int):
 @bot.tree.command(name="ban", description="🔨 Banuje użytkownika (admin)")
 @app_commands.describe(uzytkownik="Użytkownik do zbanowania", powód="Powód bana")
 async def ban(interaction: discord.Interaction, uzytkownik: discord.Member, powód: str = "Brak powodu"):
+    if is_owner_id(uzytkownik.id):
+        await interaction.response.send_message("Właściciel jest nietykalny.", ephemeral=True)
+        return
     if not interaction.user.guild_permissions.ban_members:
         await interaction.response.send_message("❌ Brak uprawnień!", ephemeral=True)
         return
@@ -3728,6 +3733,9 @@ async def ban(interaction: discord.Interaction, uzytkownik: discord.Member, pow�
 @bot.tree.command(name="kick", description="👢 Wyrzuca użytkownika (admin)")
 @app_commands.describe(uzytkownik="Użytkownik do wyrzucenia", powód="Powód kicka")
 async def kick(interaction: discord.Interaction, uzytkownik: discord.Member, powód: str = "Brak powodu"):
+    if is_owner_id(uzytkownik.id):
+        await interaction.response.send_message("Właściciel jest nietykalny.", ephemeral=True)
+        return
     if not interaction.user.guild_permissions.kick_members:
         await interaction.response.send_message("❌ Brak uprawnień!", ephemeral=True)
         return
@@ -6993,6 +7001,481 @@ async def wspolpraca_prefix(ctx: commands.Context, *, tresc: str = None):
     await target.send(embed=embed)
     if channel and channel.id != ctx.channel.id:
         await ctx.send(f"Propozycja wysłana na {channel.mention}.", delete_after=8)
+
+
+# ==========================================
+#          PANEL WWW (kody na PW)
+# ==========================================
+
+import hashlib
+import hmac
+import secrets
+
+try:
+    from aiohttp import web as panel_web
+except ImportError:
+    panel_web = None
+
+PANEL_API_SECRET = os.getenv("PANEL_API_SECRET", "").strip()
+PANEL_API_HOST = os.getenv("PANEL_API_HOST", "0.0.0.0")
+PANEL_API_PORT = int(os.getenv("PANEL_API_PORT", "8765") or "8765")
+PANEL_DB_FILE = "panel_accounts.json"
+PANEL_ALLOWED_ROLES = {"owner", "admin", "moderator", "helper", "administracja"}
+
+
+def is_owner_id(user_id: int) -> bool:
+    try:
+        return int(user_id) in OWNER_IDS
+    except Exception:
+        return False
+
+
+def _panel_load() -> dict:
+    try:
+        with open(PANEL_DB_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    data.setdefault("accounts", {})
+    data.setdefault("pending", {})
+    data.setdefault("sessions", {})
+    data.setdefault("login_codes", {})
+    data.setdefault("register_codes", {})
+    data.setdefault("wnioski_urlopy", [])
+    data.setdefault("wnioski_odban", [])
+    return data
+
+
+def _panel_save(data: dict):
+    with open(PANEL_DB_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def _hash_password(password: str, salt: str = None):
+    if salt is None:
+        salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 120_000)
+    return digest.hex(), salt
+
+
+def _verify_password(password: str, hashed: str, salt: str) -> bool:
+    check, _ = _hash_password(password, salt)
+    return hmac.compare_digest(check, hashed)
+
+
+def _panel_secret_ok(request) -> bool:
+    if not PANEL_API_SECRET:
+        return True
+    return hmac.compare_digest(request.headers.get("X-Panel-Secret", ""), PANEL_API_SECRET)
+
+
+def _panel_session(request):
+    token = request.headers.get("Authorization", "").replace("Bearer ", "").strip()
+    if not token:
+        return None
+    return _panel_load().get("sessions", {}).get(token)
+
+
+async def _send_panel_code(discord_id: str, code: str, title: str):
+    user = await bot.fetch_user(int(discord_id))
+    await user.send(
+        f"**{title}**\n\n"
+        f"Twój kod: **{code}**\n"
+        f"Ważny 5 minut.\n"
+        f"Jeśli to nie Ty, zignoruj tę wiadomość."
+    )
+
+
+async def start_panel_api():
+    if getattr(bot, "_panel_api_started", False):
+        return
+    if panel_web is None:
+        logger.error("Panel WWW: brak aiohttp. Zainstaluj: pip install aiohttp")
+        return
+    bot._panel_api_started = True
+    app = panel_web.Application()
+
+    async def health(request):
+        return panel_web.json_response({"ok": True, "bot": str(bot.user), "guilds": len(bot.guilds)})
+
+    async def register(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        body = await request.json()
+        discord_name = (body.get("discord_name") or "").strip()
+        discord_id = str(body.get("discord_id") or "").strip()
+        mc_nick = (body.get("mc_nick") or "").strip()
+        password = body.get("password") or ""
+        if not discord_id.isdigit() or not (17 <= len(discord_id) <= 20):
+            return panel_web.json_response({"error": "Nieprawidłowe ID Discord"}, status=400)
+        if len(password) < 8:
+            return panel_web.json_response({"error": "Hasło min. 8 znaków"}, status=400)
+        if not discord_name or not mc_nick:
+            return panel_web.json_response({"error": "Uzupełnij wszystkie pola"}, status=400)
+        db = _panel_load()
+        if discord_id in db["accounts"]:
+            return panel_web.json_response({"error": "Konto już istnieje. Zaloguj się."}, status=409)
+        if discord_id in db["pending"]:
+            return panel_web.json_response({"error": "Wniosek już czeka na Ownera."}, status=409)
+        hashed, salt = _hash_password(password)
+        code = f"{secrets.randbelow(1000000):06d}"
+        db["register_codes"][discord_id] = {
+            "code": code,
+            "expires": time.time() + 300,
+            "discord_name": discord_name,
+            "discord_id": discord_id,
+            "mc_nick": mc_nick,
+            "password_hash": hashed,
+            "password_salt": salt,
+        }
+        _panel_save(db)
+        try:
+            await _send_panel_code(discord_id, code, "Kod rejestracji do panelu ZenithMC")
+        except Exception as e:
+            db = _panel_load()
+            db["register_codes"].pop(discord_id, None)
+            _panel_save(db)
+            return panel_web.json_response({"error": f"Nie można wysłać kodu na PW. Odblokuj DM od bota. ({e})"}, status=500)
+        return panel_web.json_response({
+            "ok": True,
+            "need_code": True,
+            "discord_id": discord_id,
+            "message": "Kod rejestracji wysłany na PW Discord.",
+        })
+
+    async def register_verify(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        body = await request.json()
+        discord_id = str(body.get("discord_id") or "").strip()
+        code = str(body.get("code") or "").strip()
+        db = _panel_load()
+        entry = db.get("register_codes", {}).get(discord_id)
+        if not entry:
+            return panel_web.json_response({"error": "Brak kodu. Zarejestruj się ponownie."}, status=400)
+        if time.time() > entry["expires"]:
+            db["register_codes"].pop(discord_id, None)
+            _panel_save(db)
+            return panel_web.json_response({"error": "Kod wygasł. Zarejestruj się ponownie."}, status=400)
+        if not hmac.compare_digest(entry["code"], code):
+            return panel_web.json_response({"error": "Zły kod"}, status=401)
+        db["register_codes"].pop(discord_id, None)
+        db["pending"][discord_id] = {
+            "discord_name": entry["discord_name"],
+            "discord_id": discord_id,
+            "mc_nick": entry["mc_nick"],
+            "password_hash": entry["password_hash"],
+            "password_salt": entry["password_salt"],
+            "created_at": time.time(),
+            "status": "pending",
+        }
+        _panel_save(db)
+        embed = discord.Embed(
+            title="Nowy wniosek do panelu",
+            description=(
+                f"**Discord:** {entry['discord_name']}\n"
+                f"**ID:** `{discord_id}`\n"
+                f"**Nick MC:** {entry['mc_nick']}\n\n"
+                f"Zatwierdź: `/panel-zatwierdz {discord_id} admin`"
+            ),
+            color=0xF59E0B,
+        )
+        for oid in OWNER_IDS:
+            try:
+                user = await bot.fetch_user(oid)
+                await user.send(embed=embed)
+            except Exception:
+                pass
+        return panel_web.json_response({"ok": True, "message": "Kod przyjęty. Wniosek czeka na Ownera."})
+
+    async def login_start(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        body = await request.json()
+        login_id = str(body.get("login") or "").strip()
+        password = body.get("password") or ""
+        db = _panel_load()
+        account = db["accounts"].get(login_id)
+        if account is None:
+            for acc in db["accounts"].values():
+                if acc.get("discord_name", "").lower() == login_id.lower():
+                    account = acc
+                    break
+        if not account:
+            pending_hit = login_id in db["pending"] or any(
+                a.get("discord_name", "").lower() == login_id.lower() for a in db["pending"].values()
+            )
+            if pending_hit:
+                return panel_web.json_response({"error": "Konto czeka na zatwierdzenie przez Ownera"}, status=403)
+            return panel_web.json_response({"error": "Nieprawidłowe dane logowania"}, status=401)
+        if account.get("status") != "approved":
+            return panel_web.json_response({"error": "Konto niezatwierdzone"}, status=403)
+        role = (account.get("role") or "").lower()
+        if role not in PANEL_ALLOWED_ROLES and not is_owner_id(int(account["discord_id"])):
+            return panel_web.json_response({"error": "Brak roli administracji."}, status=403)
+        if not _verify_password(password, account["password_hash"], account["password_salt"]):
+            return panel_web.json_response({"error": "Nieprawidłowe dane logowania"}, status=401)
+        code = f"{secrets.randbelow(1000000):06d}"
+        db["login_codes"][account["discord_id"]] = {
+            "code": code,
+            "expires": time.time() + 300,
+            "discord_id": account["discord_id"],
+        }
+        _panel_save(db)
+        try:
+            await _send_panel_code(account["discord_id"], code, "Kod logowania do panelu ZenithMC")
+        except Exception as e:
+            return panel_web.json_response({"error": f"Nie można wysłać kodu na PW. Odblokuj DM od bota. ({e})"}, status=500)
+        return panel_web.json_response({
+            "ok": True,
+            "need_code": True,
+            "discord_id": account["discord_id"],
+            "message": "Kod został wysłany na Twoje PW Discord.",
+        })
+
+    async def login_verify(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        body = await request.json()
+        discord_id = str(body.get("discord_id") or "").strip()
+        code = str(body.get("code") or "").strip()
+        db = _panel_load()
+        entry = db.get("login_codes", {}).get(discord_id)
+        if not entry:
+            return panel_web.json_response({"error": "Brak aktywnego kodu. Zaloguj się ponownie."}, status=400)
+        if time.time() > entry["expires"]:
+            db["login_codes"].pop(discord_id, None)
+            _panel_save(db)
+            return panel_web.json_response({"error": "Kod wygasł. Zaloguj się ponownie."}, status=400)
+        if not hmac.compare_digest(entry["code"], code):
+            return panel_web.json_response({"error": "Zły kod"}, status=401)
+        account = db["accounts"].get(discord_id)
+        if not account or account.get("status") != "approved":
+            return panel_web.json_response({"error": "Konto niedostępne"}, status=403)
+        role = (account.get("role") or "helper").lower()
+        if role not in PANEL_ALLOWED_ROLES and not is_owner_id(int(discord_id)):
+            return panel_web.json_response({"error": "Brak roli administracji"}, status=403)
+        db["login_codes"].pop(discord_id, None)
+        token = secrets.token_hex(32)
+        own = is_owner_id(int(discord_id))
+        db["sessions"][token] = {
+            "discord_id": discord_id,
+            "discord_name": account.get("discord_name"),
+            "mc_nick": account.get("mc_nick"),
+            "role": "owner" if own else role,
+            "is_owner": own,
+            "created_at": time.time(),
+        }
+        _panel_save(db)
+        return panel_web.json_response({
+            "ok": True,
+            "token": token,
+            "user": db["sessions"][token],
+        })
+
+    async def me(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        user = _panel_session(request)
+        if not user:
+            return panel_web.json_response({"error": "Brak sesji"}, status=401)
+        return panel_web.json_response({"user": user})
+
+    async def staff_list(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        if not _panel_session(request):
+            return panel_web.json_response({"error": "Brak sesji"}, status=401)
+        db = _panel_load()
+        members = []
+        for acc in db["accounts"].values():
+            if acc.get("status") != "approved":
+                continue
+            did = int(acc["discord_id"])
+            members.append({
+                "discord_id": acc["discord_id"],
+                "discord_name": acc.get("discord_name"),
+                "mc_nick": acc.get("mc_nick"),
+                "role": "owner" if is_owner_id(did) else acc.get("role", "helper"),
+                "is_owner": is_owner_id(did),
+                "untouchable": is_owner_id(did),
+            })
+        members.sort(key=lambda m: (0 if m["is_owner"] else 1, m.get("role", ""), m.get("discord_name") or ""))
+        return panel_web.json_response({"members": members})
+
+    async def pending_list(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        user = _panel_session(request)
+        if not user or not user.get("is_owner"):
+            return panel_web.json_response({"error": "Tylko Owner"}, status=403)
+        return panel_web.json_response({"pending": list(_panel_load()["pending"].values())})
+
+    async def pending_approve(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        user = _panel_session(request)
+        if not user or not user.get("is_owner"):
+            return panel_web.json_response({"error": "Tylko Owner"}, status=403)
+        body = await request.json()
+        discord_id = str(body.get("discord_id") or "")
+        ranga = (body.get("role") or "helper").lower()
+        if ranga not in PANEL_ALLOWED_ROLES:
+            ranga = "helper"
+        db = _panel_load()
+        pending = db["pending"].pop(discord_id, None)
+        if not pending:
+            return panel_web.json_response({"error": "Brak wniosku"}, status=404)
+        pending["status"] = "approved"
+        pending["role"] = ranga
+        pending["approved_by"] = user["discord_id"]
+        pending["approved_at"] = time.time()
+        db["accounts"][discord_id] = pending
+        _panel_save(db)
+        try:
+            target = await bot.fetch_user(int(discord_id))
+            await target.send(f"Konto w panelu ZenithMC zatwierdzone.\nRanga: **{ranga}**\nMożesz się zalogować.")
+        except Exception:
+            pass
+        return panel_web.json_response({"ok": True})
+
+    async def pending_reject(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        user = _panel_session(request)
+        if not user or not user.get("is_owner"):
+            return panel_web.json_response({"error": "Tylko Owner"}, status=403)
+        body = await request.json()
+        discord_id = str(body.get("discord_id") or "")
+        db = _panel_load()
+        pending = db["pending"].pop(discord_id, None)
+        _panel_save(db)
+        if not pending:
+            return panel_web.json_response({"error": "Brak wniosku"}, status=404)
+        return panel_web.json_response({"ok": True})
+
+    async def submit_urlop(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        user = _panel_session(request)
+        if not user:
+            return panel_web.json_response({"error": "Brak sesji"}, status=401)
+        body = await request.json()
+        item = {
+            "id": secrets.token_hex(8),
+            "user": user["discord_name"],
+            "discord_id": user["discord_id"],
+            "od": body.get("od"),
+            "do": body.get("do"),
+            "powod": body.get("powod") or "Brak",
+            "status": "oczekuje",
+            "created": time.time(),
+        }
+        db = _panel_load()
+        db["wnioski_urlopy"].insert(0, item)
+        _panel_save(db)
+        return panel_web.json_response({"ok": True, "item": item})
+
+    async def submit_odban(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        user = _panel_session(request)
+        if not user:
+            return panel_web.json_response({"error": "Brak sesji"}, status=401)
+        body = await request.json()
+        nick = (body.get("nick") or "").strip()
+        if not nick:
+            return panel_web.json_response({"error": "Podaj nick"}, status=400)
+        item = {
+            "id": secrets.token_hex(8),
+            "autor": user["discord_name"],
+            "autor_id": user["discord_id"],
+            "nick": nick,
+            "discordId": body.get("discordId"),
+            "powodBana": body.get("powodBana") or "Nieznany",
+            "uzasadnienie": body.get("uzasadnienie") or "",
+            "status": "oczekuje",
+            "created": time.time(),
+        }
+        db = _panel_load()
+        db["wnioski_odban"].insert(0, item)
+        _panel_save(db)
+        return panel_web.json_response({"ok": True, "item": item})
+
+    async def list_urlopy(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        if not _panel_session(request):
+            return panel_web.json_response({"error": "Brak sesji"}, status=401)
+        return panel_web.json_response({"items": _panel_load().get("wnioski_urlopy", [])})
+
+    async def list_odban(request):
+        if not _panel_secret_ok(request):
+            return panel_web.json_response({"error": "unauthorized"}, status=401)
+        if not _panel_session(request):
+            return panel_web.json_response({"error": "Brak sesji"}, status=401)
+        return panel_web.json_response({"items": _panel_load().get("wnioski_odban", [])})
+
+    app.router.add_get("/api/health", health)
+    app.router.add_post("/api/register", register)
+    app.router.add_post("/api/register/verify", register_verify)
+    app.router.add_post("/api/login", login_start)
+    app.router.add_post("/api/login/verify", login_verify)
+    app.router.add_get("/api/me", me)
+    app.router.add_get("/api/staff", staff_list)
+    app.router.add_get("/api/pending", pending_list)
+    app.router.add_post("/api/pending/approve", pending_approve)
+    app.router.add_post("/api/pending/reject", pending_reject)
+    app.router.add_post("/api/wnioski/urlop", submit_urlop)
+    app.router.add_post("/api/wnioski/odban", submit_odban)
+    app.router.add_get("/api/wnioski/urlop", list_urlopy)
+    app.router.add_get("/api/wnioski/odban", list_odban)
+
+    runner = panel_web.AppRunner(app)
+    await runner.setup()
+    site = panel_web.TCPSite(runner, PANEL_API_HOST, PANEL_API_PORT)
+    await site.start()
+    logger.info(f"Panel API: http://{PANEL_API_HOST}:{PANEL_API_PORT}")
+
+
+@bot.tree.command(name="panel-zatwierdz", description="Zatwierdza wniosek do panelu (owner)")
+@app_commands.describe(discord_id="ID Discord z wniosku", ranga="owner, admin, moderator, helper, administracja")
+async def panel_approve_cmd(interaction: discord.Interaction, discord_id: str, ranga: str = "helper"):
+    if interaction.user.id not in OWNER_IDS:
+        await interaction.response.send_message("Tylko właściciel.", ephemeral=True)
+        return
+    db = _panel_load()
+    pending = db["pending"].pop(discord_id, None)
+    if not pending:
+        await interaction.response.send_message("Brak wniosku.", ephemeral=True)
+        return
+    role = ranga.lower() if ranga.lower() in PANEL_ALLOWED_ROLES else "helper"
+    pending["status"] = "approved"
+    pending["role"] = role
+    pending["approved_by"] = str(interaction.user.id)
+    pending["approved_at"] = time.time()
+    db["accounts"][discord_id] = pending
+    _panel_save(db)
+    await interaction.response.send_message(f"Zatwierdzono `{pending['discord_name']}` → **{role}**", ephemeral=True)
+    try:
+        target = await bot.fetch_user(int(discord_id))
+        await target.send(f"Konto panelu zatwierdzone (ranga: {role}).")
+    except Exception:
+        pass
+
+
+@bot.tree.command(name="panel-odrzuc", description="Odrzuca wniosek do panelu (owner)")
+async def panel_reject_cmd(interaction: discord.Interaction, discord_id: str):
+    if interaction.user.id not in OWNER_IDS:
+        await interaction.response.send_message("Tylko właściciel.", ephemeral=True)
+        return
+    db = _panel_load()
+    pending = db["pending"].pop(discord_id, None)
+    _panel_save(db)
+    if not pending:
+        await interaction.response.send_message("Brak wniosku.", ephemeral=True)
+        return
+    await interaction.response.send_message(f"Odrzucono `{pending['discord_name']}`.", ephemeral=True)
 
 
 # ==========================================
