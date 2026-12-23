@@ -78,7 +78,7 @@ logging.getLogger("discord.ext.voice_recv").setLevel(logging.ERROR)
 #          WCZYTYWANIE .env
 # ==========================================
 
-load_dotenv()
+load_dotenv(override=True)
 
 def _clean_token(raw: str) -> str:
     token = (raw or "").strip().strip('"').strip("'")
