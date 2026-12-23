@@ -7467,6 +7467,12 @@ if __name__ == "__main__":
         logger.info(f"📝 Logi zapisywane do pliku logs.log i na kanał Discord (KANAL_EVENTY)")
         logger.info("="*60 + "\n")
         bot.run(TOKEN)
+    except discord.LoginFailure:
+        logger.error("Discord odrzucił token (Improper token).")
+        logger.error("Stary token już nie działa. Portal: aplikacja → Bot → Reset Token.")
+        logger.error("W .env wklej NOWY token w jednej linii: TOKEN=nowy_token")
+        logger.error("Bez cudzysłowów i bez słowa Bot. Potem restart.")
+        sys.exit(1)
     except Exception as e:
         logger.error(f"❌ Błąd krytyczny: {e}")
         sys.exit(1)
