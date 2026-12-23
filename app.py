@@ -7093,7 +7093,19 @@ async def start_panel_api():
         logger.error("Panel WWW: brak aiohttp. Zainstaluj: pip install aiohttp")
         return
     bot._panel_api_started = True
-    app = panel_web.Application()
+
+    @panel_web.middleware
+    async def cors_middleware(request, handler):
+        if request.method == "OPTIONS":
+            resp = panel_web.Response(status=204)
+        else:
+            resp = await handler(request)
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Panel-Secret"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        return resp
+
+    app = panel_web.Application(middlewares=[cors_middleware])
 
     async def health(request):
         return panel_web.json_response({"ok": True, "bot": str(bot.user), "guilds": len(bot.guilds)})
@@ -7176,7 +7188,7 @@ async def start_panel_api():
                 f"**Discord:** {entry['discord_name']}\n"
                 f"**ID:** `{discord_id}`\n"
                 f"**Nick MC:** {entry['mc_nick']}\n\n"
-                f"Zatwierdź: `/panel-zatwierdz {discord_id} admin`"
+                f"Zaakceptuj ten wniosek na stronie panelu."
             ),
             color=0xF59E0B,
         )
@@ -7309,7 +7321,10 @@ async def start_panel_api():
         user = _panel_session(request)
         if not user or not user.get("is_owner"):
             return panel_web.json_response({"error": "Tylko Owner"}, status=403)
-        return panel_web.json_response({"pending": list(_panel_load()["pending"].values())})
+        items = []
+        for item in _panel_load()["pending"].values():
+            items.append({k: v for k, v in item.items() if not str(k).startswith("password")})
+        return panel_web.json_response({"pending": items})
 
     async def pending_approve(request):
         if not _panel_secret_ok(request):
@@ -7318,8 +7333,8 @@ async def start_panel_api():
         if not user or not user.get("is_owner"):
             return panel_web.json_response({"error": "Tylko Owner"}, status=403)
         body = await request.json()
-        discord_id = str(body.get("discord_id") or "")
-        ranga = (body.get("role") or "helper").lower()
+        discord_id = str(body.get("discord_id") or body.get("id") or "").strip()
+        ranga = (body.get("role") or body.get("ranga") or "helper").lower()
         if ranga not in PANEL_ALLOWED_ROLES:
             ranga = "helper"
         db = _panel_load()
@@ -7426,6 +7441,8 @@ async def start_panel_api():
     app.router.add_get("/api/pending", pending_list)
     app.router.add_post("/api/pending/approve", pending_approve)
     app.router.add_post("/api/pending/reject", pending_reject)
+    app.router.add_post("/api/akceptuj", pending_approve)
+    app.router.add_post("/api/odrzuc", pending_reject)
     app.router.add_post("/api/wnioski/urlop", submit_urlop)
     app.router.add_post("/api/wnioski/odban", submit_odban)
     app.router.add_get("/api/wnioski/urlop", list_urlopy)
@@ -7436,46 +7453,6 @@ async def start_panel_api():
     site = panel_web.TCPSite(runner, PANEL_API_HOST, PANEL_API_PORT)
     await site.start()
     logger.info(f"Panel API: http://{PANEL_API_HOST}:{PANEL_API_PORT}")
-
-
-@bot.tree.command(name="panel-zatwierdz", description="Zatwierdza wniosek do panelu (owner)")
-@app_commands.describe(discord_id="ID Discord z wniosku", ranga="owner, admin, moderator, helper, administracja")
-async def panel_approve_cmd(interaction: discord.Interaction, discord_id: str, ranga: str = "helper"):
-    if interaction.user.id not in OWNER_IDS:
-        await interaction.response.send_message("Tylko właściciel.", ephemeral=True)
-        return
-    db = _panel_load()
-    pending = db["pending"].pop(discord_id, None)
-    if not pending:
-        await interaction.response.send_message("Brak wniosku.", ephemeral=True)
-        return
-    role = ranga.lower() if ranga.lower() in PANEL_ALLOWED_ROLES else "helper"
-    pending["status"] = "approved"
-    pending["role"] = role
-    pending["approved_by"] = str(interaction.user.id)
-    pending["approved_at"] = time.time()
-    db["accounts"][discord_id] = pending
-    _panel_save(db)
-    await interaction.response.send_message(f"Zatwierdzono `{pending['discord_name']}` → **{role}**", ephemeral=True)
-    try:
-        target = await bot.fetch_user(int(discord_id))
-        await target.send(f"Konto panelu zatwierdzone (ranga: {role}).")
-    except Exception:
-        pass
-
-
-@bot.tree.command(name="panel-odrzuc", description="Odrzuca wniosek do panelu (owner)")
-async def panel_reject_cmd(interaction: discord.Interaction, discord_id: str):
-    if interaction.user.id not in OWNER_IDS:
-        await interaction.response.send_message("Tylko właściciel.", ephemeral=True)
-        return
-    db = _panel_load()
-    pending = db["pending"].pop(discord_id, None)
-    _panel_save(db)
-    if not pending:
-        await interaction.response.send_message("Brak wniosku.", ephemeral=True)
-        return
-    await interaction.response.send_message(f"Odrzucono `{pending['discord_name']}`.", ephemeral=True)
 
 
 # ==========================================
