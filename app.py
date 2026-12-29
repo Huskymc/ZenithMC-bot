@@ -126,6 +126,9 @@ VERIFICATION_CHANNEL_ID = int(os.getenv('VERIFICATION_CHANNEL_ID', 0)) or None
 POCZEKALNIA_VC_ID = int(os.getenv('POCZEKALNIA_VC_ID', 0)) or None
 POCZEKALNIA_PING_ROLE_ID = int(os.getenv('POCZEKALNIA_PING_ROLE_ID', 0)) or None
 POCZEKALNIA_NOTIFY_CHANNEL_ID = int(os.getenv('POCZEKALNIA_NOTIFY_CHANNEL_ID', 0)) or None
+KANAL_NAGRAN = int(os.getenv('KANAL_NAGRAN', 0) or 0) or None
+NAGRANIE_MAX_MINUT = int(os.getenv('NAGRANIE_MAX_MINUT', '5') or 5)
+POWITANIE_OGG = Path(os.getenv('POWITANIE_OGG', 'powitanie.ogg'))
 
 
 # REKRUTACJA
@@ -1829,6 +1832,10 @@ async def on_voice_state_update(member, before, after):
                 await notify_poczekalnia_join(member, after.channel)
             elif left_wait and (not after.channel or after.channel.id != wait_vc.id):
                 await notify_poczekalnia_leave(member)
+        try:
+            await obsluz_nagranie_poczekalni(member, before, after)
+        except Exception as e:
+            logger.error(f"Nagranie poczekalni: {e}")
 
     # Zmiana wyciszenia/ogłuszenia (opcjonalnie)
     if before.mute != after.mute:
@@ -5492,6 +5499,286 @@ async def notify_poczekalnia_join(member: discord.Member, vc: discord.VoiceChann
 async def notify_poczekalnia_leave(member: discord.Member):
     # opcjonalnie cichy log – bez pingu
     log_action("POCZEKALNIA_LEAVE", member.guild.id, member.id)
+
+
+# ---------- POCZEKALNIA: powitanie + nagranie głosu ----------
+
+_rec_sessions = {}
+_rec_follow = {}
+_rec_sinks = {}
+NAGRANIA_DIR = Path("nagrania")
+
+
+class _RecSink:
+    def wants_opus(self):
+        return False
+
+    def write(self, user, data):
+        uid = getattr(user, "id", None)
+        ses = _rec_sessions.get(uid)
+        if not ses or ses.get("done"):
+            return
+        pcm = getattr(data, "pcm", None)
+        if pcm is None and isinstance(data, (bytes, bytearray)):
+            pcm = bytes(data)
+        if not pcm or len(pcm) < 64:
+            return
+        if pcm == b"\x00" * len(pcm):
+            return
+        ses["chunks"].append(bytes(pcm))
+
+    def cleanup(self):
+        pass
+
+
+def _muzyka_blokuje(guild: discord.Guild, channel_id: int) -> bool:
+    vc = guild.voice_client
+    if not vc or not vc.is_connected():
+        return False
+    if not (vc.is_playing() or vc.is_paused()):
+        return False
+    if guild.id not in current_playing:
+        return False
+    return not vc.channel or vc.channel.id != channel_id
+
+
+def _wav_header(length: int, channels: int = 2, rate: int = 48000) -> bytes:
+    header = bytearray(44)
+    header[0:4] = b"RIFF"
+    header[4:8] = (36 + length).to_bytes(4, "little")
+    header[8:12] = b"WAVE"
+    header[12:16] = b"fmt "
+    header[16:20] = (16).to_bytes(4, "little")
+    header[20:22] = (1).to_bytes(2, "little")
+    header[22:24] = channels.to_bytes(2, "little")
+    header[24:28] = rate.to_bytes(4, "little")
+    header[28:32] = (rate * channels * 2).to_bytes(4, "little")
+    header[32:34] = (channels * 2).to_bytes(2, "little")
+    header[34:36] = (16).to_bytes(2, "little")
+    header[36:40] = b"data"
+    header[40:44] = length.to_bytes(4, "little")
+    return bytes(header)
+
+
+async def _rec_log(guild: discord.Guild, text: str):
+    logger.info(text)
+    if not KANAL_NAGRAN:
+        return
+    channel = guild.get_channel(KANAL_NAGRAN)
+    if not channel:
+        return
+    try:
+        await channel.send(f"🛠️ {text}"[:1900], allowed_mentions=discord.AllowedMentions.none())
+    except Exception as e:
+        logger.error(f"Kanał nagrań: {e}")
+
+
+async def _rec_ensure(channel: discord.VoiceChannel):
+    if not HAS_VOICE_RECV or not voice_recv:
+        await _rec_log(channel.guild, "Brak discord-ext-voice-recv. Nagranie poczekalni nie działa.")
+        return None
+    if _muzyka_blokuje(channel.guild, channel.id):
+        await _rec_log(channel.guild, "Bot gra muzykę, więc nie przełączam go do nagrania.")
+        return None
+    guild = channel.guild
+    vc = guild.voice_client
+    playing = bool(vc and (vc.is_playing() or vc.is_paused()) and guild.id in current_playing)
+    if vc and vc.is_connected() and vc.channel and vc.channel.id == channel.id and not isinstance(vc, voice_recv.VoiceRecvClient) and not playing:
+        try:
+            await vc.disconnect(force=True)
+        except Exception:
+            pass
+        await asyncio.sleep(0.4)
+    vc = await connect_voice(channel, recv=True)
+    if not isinstance(vc, voice_recv.VoiceRecvClient):
+        return vc
+    if not vc.is_listening():
+        sink = _rec_sinks.setdefault(guild.id, _RecSink())
+
+        def _on_voice(user, data):
+            try:
+                sink.write(user, data)
+            except Exception:
+                pass
+
+        vc.listen(voice_recv.BasicSink(_on_voice))
+    return vc
+
+
+async def _rec_play_welcome(channel: discord.VoiceChannel):
+    if not POWITANIE_OGG.exists():
+        await _rec_log(channel.guild, "Brak pliku powitanie.ogg obok bota.")
+        return
+    vc = channel.guild.voice_client
+    if not vc or not vc.is_connected():
+        return
+    await asyncio.sleep(2)
+    if vc.is_playing() or vc.is_paused():
+        return
+    try:
+        source = discord.FFmpegOpusAudio(str(POWITANIE_OGG))
+        vc.play(source)
+        await _rec_log(channel.guild, "Odtwarzam powitanie")
+    except Exception as e:
+        await _rec_log(channel.guild, f"Powitanie nie działa: {e}")
+
+
+async def _rec_send(member: discord.Member, chunks: list):
+    pcm = b"".join(chunks)
+    seconds = len(pcm) / float(48000 * 2 * 2)
+    if len(pcm) < 48000 * 2 * 2:
+        await _rec_log(member.guild, f"Nic nie nagrałem ({seconds:.1f} s dźwięku)")
+        return
+    if not KANAL_NAGRAN:
+        await _rec_log(member.guild, "Ustaw KANAL_NAGRAN w .env")
+        return
+    channel = member.guild.get_channel(KANAL_NAGRAN)
+    if not channel:
+        return
+    NAGRANIA_DIR.mkdir(exist_ok=True)
+    base = NAGRANIA_DIR / f"{member.id}-{int(time.time())}"
+    wav = base.with_suffix(".wav")
+    mp3 = base.with_suffix(".mp3")
+    wav.write_bytes(_wav_header(len(pcm)) + pcm)
+    send_path = wav
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-i", str(wav), "-b:a", "64k", str(mp3),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.wait()
+        if proc.returncode == 0 and mp3.exists():
+            send_path = mp3
+            wav.unlink(missing_ok=True)
+    except Exception as e:
+        await _rec_log(member.guild, f"Konwersja na MP3 nieudana, wysyłam WAV: {e}")
+    try:
+        await channel.send(
+            content=f"🎙️ Wiadomość od {member} ({member})",
+            file=discord.File(str(send_path)),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    finally:
+        try:
+            send_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+async def _rec_finish(user_id: int):
+    ses = _rec_sessions.pop(user_id, None)
+    if not ses:
+        return
+    ses["done"] = True
+    task = ses.get("task")
+    if task and not task.done():
+        task.cancel()
+    await _rec_send(ses["member"], ses["chunks"])
+
+
+async def _rec_timer(user_id: int, in_call: bool):
+    try:
+        while True:
+            await asyncio.sleep(max(30, NAGRANIE_MAX_MINUT * 60))
+            ses = _rec_sessions.get(user_id)
+            if not ses or ses.get("done"):
+                return
+            if in_call:
+                chunks = ses["chunks"]
+                ses["chunks"] = []
+                await _rec_send(ses["member"], chunks)
+            else:
+                await _rec_finish(user_id)
+                return
+    except asyncio.CancelledError:
+        return
+
+
+async def _rec_start(member: discord.Member, channel: discord.VoiceChannel, in_call: bool = False):
+    if not channel or member.bot or member.id in _rec_sessions:
+        return
+    if not KANAL_NAGRAN or not POCZEKALNIA_VC_ID:
+        return
+    ses = {
+        "member": member,
+        "channel_id": channel.id,
+        "in_call": in_call,
+        "chunks": [],
+        "done": False,
+        "task": None,
+    }
+    _rec_sessions[member.id] = ses
+    try:
+        text = (
+            f"{member.mention}, rozmowa jest nagrywana (Twój głos) i trafi do administracji. Jeśli się nie zgadzasz, wyjdź z kanału."
+            if in_call else
+            f"{member.mention}, Twoja wiadomość będzie nagrana i trafi do administracji. Jeśli się nie zgadzasz, wyjdź z kanału."
+        )
+        await channel.send(text, allowed_mentions=discord.AllowedMentions(users=True))
+        if ses["done"] or member.id not in _rec_sessions:
+            return
+        vc = await _rec_ensure(channel)
+        if vc is None or member.id not in _rec_sessions:
+            _rec_sessions.pop(member.id, None)
+            return
+        if not in_call:
+            asyncio.create_task(_rec_play_welcome(channel))
+        await _rec_log(member.guild, f"Nagrywam: {member} ({channel.name})")
+        ses["task"] = asyncio.create_task(_rec_timer(member.id, in_call))
+    except Exception as e:
+        await _rec_log(member.guild, f"Błąd ({channel.name}): {e}")
+        _rec_sessions.pop(member.id, None)
+
+
+async def _rec_return(guild: discord.Guild):
+    if any(s.get("in_call") for s in _rec_sessions.values()):
+        return
+    _rec_follow.pop(guild.id, None)
+    if not POCZEKALNIA_VC_ID:
+        return
+    channel = guild.get_channel(POCZEKALNIA_VC_ID)
+    if not isinstance(channel, discord.VoiceChannel):
+        return
+    waiting = [m for m in channel.members if not m.bot]
+    if not waiting:
+        return
+    for member in waiting:
+        await _rec_start(member, channel, False)
+
+
+async def obsluz_nagranie_poczekalni(member: discord.Member, before, after):
+    if not POCZEKALNIA_VC_ID or not KANAL_NAGRAN:
+        return
+    wait_id = POCZEKALNIA_VC_ID
+    if before.channel and before.channel.id != (after.channel.id if after.channel else None):
+        ses = _rec_sessions.get(member.id)
+        if ses and ses["channel_id"] == (before.channel.id if before.channel else None):
+            await _rec_finish(member.id)
+
+    moved_from_wait = before.channel and before.channel.id == wait_id and after.channel and after.channel.id != wait_id
+    joined_wait = after.channel and after.channel.id == wait_id and (not before.channel or before.channel.id != wait_id)
+    if moved_from_wait:
+        follow = _rec_follow.get(member.guild.id)
+        if follow in (None, after.channel.id):
+            _rec_follow[member.guild.id] = after.channel.id
+            for uid, ses in list(_rec_sessions.items()):
+                if not ses.get("in_call"):
+                    await _rec_finish(uid)
+            await _rec_start(member, after.channel, True)
+        else:
+            await _rec_log(member.guild, f"Bot jest już na innej rozmowie, nie nagrywam: {member}")
+    elif joined_wait and not _rec_follow.get(member.guild.id):
+        await _rec_start(member, after.channel, False)
+
+    if not _rec_follow.get(member.guild.id) and not _rec_sessions:
+        vc = member.guild.voice_client
+        if vc and not (vc.is_playing() or vc.is_paused()):
+            try:
+                vc.stop()
+            except Exception:
+                pass
+    await _rec_return(member.guild)
 
 
 @bot.command(name="poczekalnia", aliases=["poczekalnia_panel"])
