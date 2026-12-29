@@ -101,34 +101,57 @@ if TOKEN.count(".") != 2:
 #          KONFIGURACJA Z .env
 # ==========================================
 
-BOT_NAME = os.getenv('BOT_NAME', 'ZenithMC')
+def _sid(*keys):
+    for key in keys:
+        raw = (os.getenv(key) or "").strip()
+        if raw.isdigit() and int(raw):
+            return int(raw)
+    return None
 
-KANAL_MUZYCZNY = int(os.getenv('KANAL_MUZYCZNY', 0)) or None
-KANAL_EVENTY = int(os.getenv('KANAL_EVENTY', 0)) or None
-KANAL_ANKIETY = int(os.getenv('KANAL_ANKIETY', 0)) or None
-KANAL_PROPONUJ = int(os.getenv('KANAL_PROPONUJ', 0)) or None
-PROPONUJ_ROLE_IDS = [int(x.strip()) for x in os.getenv('PROPONUJ_ROLE_ID', '').replace(' ', '').split(',') if x.strip().isdigit()]
-KANAL_POWITAN = int(os.getenv('KANAL_POWITAN', 0)) or None
-KANAL_BOOST = int(os.getenv('KANAL_BOOST', 0)) or None
-CHANNEL_WYNIKOW_ID = int(os.getenv('CHANNEL_WYNIKOW_ID', 0)) or None
-KANAL_LICZENIE = int(os.getenv('KANAL_LICZENIE', 0)) or None
-KANAL_PYTANIA = int(os.getenv('KANAL_PYTANIA', 0)) or None
-KANAL_WSPOLPRACA = int(os.getenv('KANAL_WSPOLPRACA', 0)) or None
-REGULAMIN_CHANNEL_ID = int(os.getenv('REGULAMIN_CHANNEL_ID', 0)) or None
+
+def _sids(*keys):
+    for key in keys:
+        raw = os.getenv(key) or ""
+        ids = [int(x) for x in raw.replace(" ", "").split(",") if x.strip().isdigit() and int(x)]
+        if ids:
+            return ids
+    return []
+
+
+BOT_NAME = os.getenv('BOT_NAME', 'ZenithMC')
+GUILD_ID = _sid('GUILD_ID')
+
+KANAL_MUZYCZNY = _sid('KANAL_MUZYCZNY')
+KANAL_EVENTY = _sid('KANAL_EVENTY', 'CH_LOGS')
+KANAL_ANKIETY = _sid('KANAL_ANKIETY')
+KANAL_PROPONUJ = _sid('KANAL_PROPONUJ', 'CH_SUGGESTIONS')
+PROPONUJ_ROLE_IDS = _sids('PROPONUJ_ROLE_ID', 'ROLES_STAFF')
+KANAL_POWITAN = _sid('KANAL_POWITAN')
+KANAL_BOOST = _sid('KANAL_BOOST', 'CH_BOOST_EMBED')
+CHANNEL_WYNIKOW_ID = _sid('CHANNEL_WYNIKOW_ID', 'CH_FORMS_RESULTS')
+KANAL_LICZENIE = _sid('KANAL_LICZENIE', 'CH_COUNTING')
+KANAL_PYTANIA = _sid('KANAL_PYTANIA')
+KANAL_WSPOLPRACA = _sid('KANAL_WSPOLPRACA', 'CH_PARTNERSHIPS')
+REGULAMIN_CHANNEL_ID = _sid('REGULAMIN_CHANNEL_ID')
 REGULAMIN_URL = os.getenv('REGULAMIN_URL', '').strip()
-REGULAMIN_ROLE_ID = int(os.getenv('REGULAMIN_ROLE_ID', 0)) or None
-TICKET_CHANNEL_ID = int(os.getenv('TICKET_CHANNEL_ID', 0)) or None
-TICKET_PING_ROLE_ID = int(os.getenv('TICKET_PING_ROLE_ID', 0)) or None
-TICKET_LOG_CHANNEL_ID = int(os.getenv('TICKET_LOG_CHANNEL_ID', 0)) or None
-VERIFICATION_CHANNEL_ID = int(os.getenv('VERIFICATION_CHANNEL_ID', 0)) or None
+REGULAMIN_ROLE_ID = _sid('REGULAMIN_ROLE_ID', 'ROLE_VERIFIED')
+TICKET_CHANNEL_ID = _sid('TICKET_CHANNEL_ID')
+TICKET_PING_ROLE_ID = _sid('TICKET_PING_ROLE_ID', 'ROLE_ADMIN_PING')
+TICKET_LOG_CHANNEL_ID = _sid('TICKET_LOG_CHANNEL_ID', 'CH_LOGS')
+VERIFICATION_CHANNEL_ID = _sid('VERIFICATION_CHANNEL_ID', 'CH_VERIFICATION')
 
 # Poczekalnia (powiadomienia o graczu czekającym na pomoc)
-POCZEKALNIA_VC_ID = int(os.getenv('POCZEKALNIA_VC_ID', 0)) or None
-POCZEKALNIA_PING_ROLE_ID = int(os.getenv('POCZEKALNIA_PING_ROLE_ID', 0)) or None
-POCZEKALNIA_NOTIFY_CHANNEL_ID = int(os.getenv('POCZEKALNIA_NOTIFY_CHANNEL_ID', 0)) or None
-KANAL_NAGRAN = int(os.getenv('KANAL_NAGRAN', 0) or 0) or None
+POCZEKALNIA_VC_ID = _sid('POCZEKALNIA_VC_ID', 'CH_WAITING_ROOM')
+POCZEKALNIA_PING_ROLE_ID = _sid('POCZEKALNIA_PING_ROLE_ID', 'ROLE_ADMIN_PING')
+POCZEKALNIA_NOTIFY_CHANNEL_ID = _sid('POCZEKALNIA_NOTIFY_CHANNEL_ID', 'CH_ADMIN_PING')
+KANAL_NAGRAN = _sid('KANAL_NAGRAN', 'CH_RECORDINGS_LOG')
 NAGRANIE_MAX_MINUT = int(os.getenv('NAGRANIE_MAX_MINUT', '5') or 5)
-POWITANIE_OGG = Path(os.getenv('POWITANIE_OGG', 'powitanie.ogg'))
+WAITING_PING_COOLDOWN = int(os.getenv('WAITING_PING_COOLDOWN', '45') or 45)
+POWITANIE_OGG = Path(os.getenv('AUDIO_LOBBY_PATH') or os.getenv('POWITANIE_OGG') or 'powitanie.ogg')
+CH_CLOSED_TICKETS_CATEGORY = _sid('CH_CLOSED_TICKETS_CATEGORY')
+CLOSED_TICKET_RETENTION_DAYS = int(os.getenv('CLOSED_TICKET_RETENTION_DAYS', '35') or 35)
+PARTNERSHIP_REQUIREMENTS_URL = os.getenv('PARTNERSHIP_REQUIREMENTS_URL', '').strip()
+PARTNERSHIP_TICKET_URL = os.getenv('PARTNERSHIP_TICKET_URL', '').strip()
 
 
 # REKRUTACJA
@@ -5462,7 +5485,7 @@ async def notify_poczekalnia_join(member: discord.Member, vc: discord.VoiceChann
         return
     now = time.time()
     last = _poczekalnia_cooldown.get(member.id, 0)
-    if now - last < 45:
+    if now - last < WAITING_PING_COOLDOWN:
         return
     _poczekalnia_cooldown[member.id] = now
 
@@ -6035,7 +6058,7 @@ async def do_wezwij(guild, channel, staff: discord.Member, target: discord.Membe
             )
     return dm_ok
 
-BACKUPS_DIR = Path("backups")
+BACKUPS_DIR = Path(os.getenv("BACKUP_DIR", "backups"))
 BACKUPS_DIR.mkdir(exist_ok=True)
 
 
@@ -6111,7 +6134,7 @@ def _staff_ok(member: discord.Member) -> bool:
         return True
     if member.guild_permissions.kick_members or member.guild_permissions.manage_roles:
         return True
-    return False
+    return any(role.id in ROLES_STAFF for role in member.roles)
 
 
 @bot.command(name="wezwij")
@@ -6728,11 +6751,17 @@ def _ticket_spec(key: str):
 
 
 def _env_snowflake(name: str):
-    raw = (os.getenv(name, "") or "").strip()
-    if not raw or not raw.isdigit():
-        return None
-    value = int(raw)
-    return value or None
+    alias = {
+        "TICKET_CAT_GRACZ": "CAT_ZGLOS_GRACZA",
+        "TICKET_CAT_BLAD": "CAT_ZGLOS_BLAD",
+        "TICKET_CAT_ADMIN": "CAT_ZGLOS_ADM",
+        "TICKET_CAT_ZARZAD": "CAT_ZARZAD",
+        "TICKET_CAT_ODWOLANIE": "CAT_ODWOLANIE",
+        "TICKET_CAT_PARTNER": "CAT_PARTNERSTWO",
+        "TICKET_CAT_TECHNIK": "CAT_TARGET_TECHNIK",
+        "TICKET_CAT_DO_ZARZADU": "CAT_TARGET_ZARZAD",
+    }
+    return _sid(name, alias.get(name, name))
 
 
 def _ticket_category(guild: discord.Guild, spec: dict):
@@ -6752,6 +6781,19 @@ def _ticket_ping_role(guild: discord.Guild):
     if not TICKET_PING_ROLE_ID:
         return None
     return guild.get_role(TICKET_PING_ROLE_ID)
+
+
+def _ticket_target_role(guild: discord.Guild, spec: dict):
+    env_name = {
+        "admin": "ROLE_TARGET_ADMIN",
+        "technik": "ROLE_TARGET_TECHNIK",
+        "zarzad": "ROLE_TARGET_ZARZAD",
+        "dozarzadu": "ROLE_TARGET_ZARZAD",
+    }.get(spec.get("key"))
+    if not env_name:
+        return None
+    role_id = _sid(env_name)
+    return guild.get_role(role_id) if role_id else None
 
 
 def _ticket_slug(name: str) -> str:
@@ -6887,6 +6929,7 @@ class TicketProblemModal(discord.ui.Modal):
         problem = self.problem.value.strip()
         nick = self.nick.value.strip()
         role = _ticket_ping_role(interaction.guild)
+        target_role = _ticket_target_role(interaction.guild, spec)
         me = interaction.guild.me
         overwrites = {
             interaction.guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -6902,6 +6945,11 @@ class TicketProblemModal(discord.ui.Modal):
             )
         if role:
             overwrites[role] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True,
+                manage_messages=True, attach_files=True,
+            )
+        if target_role and target_role is not role:
+            overwrites[target_role] = discord.PermissionOverwrite(
                 view_channel=True, send_messages=True, read_message_history=True,
                 manage_messages=True, attach_files=True,
             )
@@ -6925,7 +6973,7 @@ class TicketProblemModal(discord.ui.Modal):
             return
 
         embed = _ticket_embed(interaction.guild, interaction.user, spec, nick, problem, 0)
-        ping = role.mention if role else ""
+        ping = " ".join(r.mention for r in (role, target_role) if r)
         await channel.send(
             content=ping or None,
             embed=embed,
@@ -7759,7 +7807,4 @@ if __name__ == "__main__":
         logger.error("Stary token już nie działa. Portal: aplikacja → Bot → Reset Token.")
         logger.error("W .env wklej NOWY token w jednej linii: TOKEN=nowy_token")
         logger.error("Bez cudzysłowów i bez słowa Bot. Potem restart.")
-        sys.exit(1)
-    except Exception as e:
-        logger.error(f"❌ Błąd krytyczny: {e}")
-        sys.exit(1)
+     
